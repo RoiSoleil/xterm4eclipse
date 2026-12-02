@@ -1,5 +1,9 @@
 # Xterm4Eclipse : the terminal of VS Code in Eclipse
 
+<!-- bmc-badge:start -->
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/heliosgillr)
+<!-- bmc-badge:end -->
+
 [![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/RoiSoleil/xterm4eclipse/build.yml)](https://github.com/RoiSoleil/xterm4eclipse/actions/workflows/build.yml)
 [![codecov](https://codecov.io/gh/RoiSoleil/xterm4eclipse/branch/main/graph/badge.svg)](https://codecov.io/gh/RoiSoleil/xterm4eclipse)
 [![GitHub](https://img.shields.io/github/license/RoiSoleil/xterm4eclipse)](LICENSE)
