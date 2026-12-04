@@ -185,8 +185,8 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 	private volatile String lastSnapshot;
 	/** The screen last written to the content file, on the thread of {@link #SCREEN_WRITES} only. */
 	private String writtenSnapshot;
-	/** How long the page waits after an output before it sends the screen, 0 for never. */
-	static int snapshotMillis = 5000;
+	/** The silence after an output before the page sends the screen, 0 for never. */
+	static int snapshotMillis = 2000;
 	/** The workbench saves the state of the views periodically, on the UI thread: the disk waits here. */
 	private static final ExecutorService SCREEN_WRITES = Executors.newSingleThreadExecutor(runnable -> {
 		Thread thread = new Thread(runnable, "Xterm screen saver"); //$NON-NLS-1$
@@ -392,6 +392,7 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 		}
 		boolean closing = workbench().isClosing();
 		if (!XtermPlugin.isEnabled(XtermPlugin.PREF_RESTORE_HISTORY)) {
+			lastSnapshot = null;
 			saveScreen(contentFile(), null, closing);
 			return;
 		}
@@ -407,10 +408,16 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 				XtermPlugin.log("Could not save the terminal content", e); //$NON-NLS-1$
 			}
 		}
-		if (text != null) {
+		if (text == STALE_SCREEN) {
+			// No screen of the new shell yet: better none than that of the previous one.
+			saveScreen(contentFile(), null, closing);
+		} else if (text != null) {
 			saveScreen(contentFile(), text, closing);
 		}
 	}
+
+	/** The value of {@link #lastSnapshot} once its shell has ended, compared by identity. */
+	private static final String STALE_SCREEN = new String();
 
 	/**
 	 * Writes the screen to the file, or deletes the file for {@code null}, away from the UI thread.
@@ -669,7 +676,8 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 			return null;
 		});
 		function("javaSnapshot", args -> { //$NON-NLS-1$
-			if (args.length > 0 && args[0] instanceof String text && !text.isEmpty()) {
+			if (args.length > 0 && args[0] instanceof String text && !text.isEmpty()
+					&& XtermPlugin.isEnabled(XtermPlugin.PREF_RESTORE_HISTORY)) {
 				lastSnapshot = text;
 			}
 			return null;
@@ -684,11 +692,14 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 			PtySession current = session;
 			File known = knownDirectory();
 			Browser target = browser;
+			int generation = FILE_GENERATION.incrementAndGet();
 			FILE_RESOLUTIONS.execute(() -> {
 				String[] result = new String[candidates.length];
 				try {
-					File directory = candidates.length == 0 ? null : shellDirectory(current, known);
-					for (int i = 0; i < candidates.length; i++) {
+					// Only the line hovered last: those before wait no more behind a blocked network drive.
+					BooleanSupplier stale = () -> generation != FILE_GENERATION.get();
+					File directory = candidates.length == 0 || stale.getAsBoolean() ? null : shellDirectory(current, known);
+					for (int i = 0; i < candidates.length && !stale.getAsBoolean(); i++) {
 						String text = candidates[i] instanceof String string ? string : null;
 						File file = resolveFile(text, directory);
 						File folder = file == null ? resolveFolder(text, directory) : null;
@@ -932,6 +943,8 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 		return thread;
 	});
 
+	private static final AtomicInteger FILE_GENERATION = new AtomicInteger();
+
 	/** Apart from the searches of the elided paths, which take seconds. */
 	private static final ExecutorService FILE_RESOLUTIONS = Executors.newSingleThreadExecutor(runnable -> {
 		Thread thread = new Thread(runnable, "Xterm file paths"); //$NON-NLS-1$
@@ -1080,7 +1093,8 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 					if (sameName(file.getFileName().toString(), name) && endsWith(root.relativize(file), suffix)
 							&& (attrs.isRegularFile() || attrs.isSymbolicLink() && Files.isRegularFile(file))) {
 						try {
-							File canonical = file.toFile().getCanonicalFile();
+							// getCanonicalFile may not follow a link on Windows, depending on the version of Java.
+							File canonical = attrs.isSymbolicLink() ? file.toRealPath().toFile() : file.toFile().getCanonicalFile();
 							if (canonical.toPath().startsWith(allowed)) {
 								found.add(canonical);
 							}
@@ -2514,7 +2528,7 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 			@Override
 			public void exited(PtySession source, int exitCode) {
 				if (generation == sessionGeneration) {
-					XtermView.this.exited(source, exitCode);
+					XtermView.this.exited(exitCode, generation);
 				}
 			}
 		};
@@ -2529,6 +2543,10 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 			session = null;
 		}
 		startingInput = null;
+		if (lastSnapshot != null) {
+			// The screen of the shell that ends: not to be restored as that of the next one.
+			lastSnapshot = STALE_SCREEN;
+		}
 		if (current != null) {
 			current.dispose();
 		}
@@ -2604,11 +2622,22 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 
 	@Override
 	public void exited(PtySession source, int exitCode) {
+		if (source == session) {
+			exited(exitCode, sessionGeneration);
+		}
+	}
+
+	/**
+	 * @param generation
+	 *            of the start of the shell that ended: compared instead of the session, which a shell
+	 *            that ends at once may not have become yet
+	 */
+	private void exited(int exitCode, int generation) {
 		// A program that ends does not report progress any more.
 		if (!display.isDisposed()) {
 			display.asyncExec(() -> {
 				showProgress(0);
-				if (companion != null && source == session) {
+				if (companion != null && generation == sessionGeneration) {
 					try {
 						companion.exited(exitCode);
 					} catch (RuntimeException | LinkageError e) {
@@ -2623,7 +2652,7 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 					+ ". Press Enter to restart it.]\u001b[0m\r\n").getBytes(StandardCharsets.UTF_8)); //$NON-NLS-1$
 		} else if (!display.isDisposed()) {
 			display.asyncExec(() -> {
-				if (!browser.isDisposed() && source == session && !workbench().isClosing()) {
+				if (!browser.isDisposed() && generation == sessionGeneration && !workbench().isClosing()) {
 					getSite().getPage().hideView(this);
 				}
 			});

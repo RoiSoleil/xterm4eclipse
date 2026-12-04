@@ -471,6 +471,14 @@ class XtermViewTest {
 		await("view closed", () -> workbench.page.count("hideView") == 1);
 	}
 
+	/** It may end before its start is over: the view still closes. */
+	@Test
+	void programThatEndsAtOnceClosesTheView() throws Exception {
+		ShellProfiles.setDefaultCommandLine(bashScript("exit 0"));
+		workbench.open(new XtermView(), null, null);
+		await("view closed", () -> workbench.page.count("hideView") == 1);
+	}
+
 	@Test
 	void shellThatFailsImmediatelyKeepsTheViewOpenWithItsError() throws Exception {
 		ShellProfiles.setDefaultCommandLine(bashScript("echo broken; exit 3"));
@@ -1278,7 +1286,7 @@ class XtermViewTest {
 				}
 			});
 		} finally {
-			XtermView.snapshotMillis = 5000;
+			XtermView.snapshotMillis = 2000;
 		}
 	}
 

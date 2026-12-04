@@ -175,11 +175,31 @@
 					callback(undefined);
 					return;
 				}
-				resolveFilesLater(candidates.map(function (c) { return c.path; }), function (files) {
+				resolveLineFiles(y, text, candidates, function (files) {
 					callback(unchanged(y, text) ? fileLinks(y, candidates, files) : undefined);
 				});
 			}
 		});
+
+		// One request for the files of the hovered line, which both providers of file links wait for: the
+		// Java side only answers the last request, the earlier ones are of lines no longer hovered.
+		var lineFiles = null;
+		function resolveLineFiles(y, text, candidates, done) {
+			var key = y + '\n' + text;
+			if (lineFiles && lineFiles.key === key) {
+				lineFiles.waiting.push(done);
+				return;
+			}
+			var request = lineFiles = { key: key, waiting: [done] };
+			resolveFilesLater(candidates.map(function (c) { return c.path; }), function (files) {
+				if (lineFiles === request) {
+					lineFiles = null;
+				}
+				request.waiting.forEach(function (waiting) {
+					waiting(files);
+				});
+			});
+		}
 
 		// The line still holds the text whose links were asked for.
 		function unchanged(y, text) {
@@ -295,17 +315,15 @@
 		term.registerLinkProvider({
 			provideLinks: function (y, callback) {
 				var line = term.buffer.active.getLine(y - 1);
-				var candidates = line && !bangCommandAt(y) ? fileLinkCandidates(line.translateToString(true)).filter(function (c) {
-					return ELIDED_SEGMENT.test(c.path);
-				}) : [];
-				if (!candidates.length) {
+				var text = line ? line.translateToString(true) : '';
+				var candidates = line && !bangCommandAt(y) ? fileLinkCandidates(text) : [];
+				if (!candidates.some(function (c) { return ELIDED_SEGMENT.test(c.path); })) {
 					callback(undefined);
 					return;
 				}
-				var text = line.translateToString(true);
-				resolveFilesLater(candidates.map(function (c) { return c.path; }), function (files) {
+				resolveLineFiles(y, text, candidates, function (files) {
 					var elided = candidates.filter(function (c, i) {
-						return !files[i];
+						return ELIDED_SEGMENT.test(c.path) && !files[i];
 					});
 					if (!elided.length || !unchanged(y, text)) {
 						callback(undefined);
@@ -740,16 +758,26 @@
 		};
 		// The Java side keeps the last screen sent, which Eclipse saves without asking the page: that
 		// would hold its UI thread until the browser answers.
+		// Sent once the output has calmed down, not while it flows: it crosses the UI thread of Eclipse. A
+		// program that never stops (a spinner) sends it once a minute.
+		var SNAPSHOT_MAX_DELAY = 60000;
 		var snapshotMillis = cfg.snapshotMillis || 0;
 		var snapshotTimer = 0;
+		var firstUnsentOutput = 0;
 		function sendSnapshotLater() {
-			if (!snapshotMillis || snapshotTimer) {
+			if (!snapshotMillis) {
 				return;
 			}
+			var now = Date.now();
+			if (!firstUnsentOutput) {
+				firstUnsentOutput = now;
+			}
+			clearTimeout(snapshotTimer);
 			snapshotTimer = setTimeout(function () {
 				snapshotTimer = 0;
+				firstUnsentOutput = 0;
 				javaSnapshot(window.xtermSerialize());
-			}, snapshotMillis);
+			}, Math.max(0, Math.min(snapshotMillis, firstUnsentOutput + SNAPSHOT_MAX_DELAY - now)));
 		}
 		window.xtermSetTheme = function (config) {
 			currentDark = config.dark;
