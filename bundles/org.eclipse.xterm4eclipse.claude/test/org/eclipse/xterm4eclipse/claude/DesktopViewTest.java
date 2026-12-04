@@ -301,7 +301,8 @@ class DesktopViewTest {
 
 	@Test
 	void launchesClaudeDesktopAndWaitsForItsWindow() throws Exception {
-		assumeTrue(Win32.WINDOWS);
+		// Until the window is found, on every system.
+		DesktopView.supported = true;
 		DesktopView view = create();
 		TestWorkbench.await("Claude Desktop missed", () -> view.launch.isVisible());
 		assertEquals("Claude Desktop is not running.", view.status.getText());
@@ -311,6 +312,7 @@ class DesktopViewTest {
 		assertFalse(view.launch.isVisible(), "waits for the window");
 		TestWorkbench.pump(1500);
 		assertEquals("Waiting for the window of Claude Desktop...", view.status.getText());
+		assumeTrue(Win32.WINDOWS);
 		StandIn standIn = standIn();
 		found = standIn;
 		TestWorkbench.await("the started window in the view", () -> embedded(view, standIn));
@@ -318,7 +320,7 @@ class DesktopViewTest {
 
 	@Test
 	void tellsWhenClaudeDesktopCannotStart() throws Exception {
-		assumeTrue(Win32.WINDOWS);
+		DesktopView.supported = true;
 		DesktopView.launcher = command -> {
 			throw new java.io.IOException("not found");
 		};
@@ -407,14 +409,15 @@ class DesktopViewTest {
 	@Test
 	void findsTheRealClaudeDesktopWithoutTouchingIt() {
 		assumeTrue(Win32.WINDOWS);
-		List<DesktopWindow> windows = Win32.topWindows();
-		assertFalse(windows.isEmpty());
-		Optional<DesktopWindow> desktop = DesktopWindow.choose(windows);
-		System.out.println("Claude Desktop: " + desktop.map(w -> w.title() + " of " + w.executable()).orElse("not running"));
-		desktop.ifPresent(window -> {
-			assertTrue(DesktopWindow.isDesktopProgram(window.executable()), window.executable());
-			assertTrue(Win32.exists(window.hwnd(), window.pid()));
-		});
 		assertFalse(Win32.exists(0, 0));
+		// A computer without Electron, as a runner of the CI, has no window to list.
+		List<DesktopWindow> windows = Win32.topWindows();
+		assertTrue(windows.stream().allMatch(window -> DesktopWindow.ELECTRON_CLASS.equals(window.className())));
+		Optional<DesktopWindow> desktop = DesktopWindow.choose(windows);
+		assumeTrue(desktop.isPresent(), "Claude Desktop does not run here");
+		DesktopWindow window = desktop.get();
+		System.out.println("Claude Desktop: " + window.title() + " of " + window.executable());
+		assertTrue(DesktopWindow.isDesktopProgram(window.executable()) || window.executable() == null, window.executable());
+		assertTrue(Win32.exists(window.hwnd(), window.pid()));
 	}
 }

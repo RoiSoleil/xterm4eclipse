@@ -78,6 +78,48 @@ jobs:
             sudo apt-get install -y xvfb libwebkit2gtk-4.1-0 libgtk-3-0
             # The sandbox of WebKitGTK needs user namespaces, which the runner image restricts.
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      # For the test that finds the real window of Claude Desktop, read only: it is skipped without it.
+      -  name: Install and start Claude Desktop
+         if: runner.os == 'Windows'
+         continue-on-error: true
+         timeout-minutes: 10
+         shell: pwsh
+         run: |
+            $ErrorActionPreference = 'Continue'
+            if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+               Write-Output "::warning::winget is missing: the test of the real Claude Desktop is skipped"
+               exit 0
+            }
+            winget install --id Anthropic.Claude -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+            if ($LASTEXITCODE -ne 0) {
+               Write-Output "::warning::Claude Desktop could not be installed ($LASTEXITCODE): the test of the real Claude Desktop is skipped"
+               exit 0
+            }
+            # Installed for the user by its installer, or from its MSIX package.
+            $installed = Join-Path $env:LOCALAPPDATA 'AnthropicClaude\claude.exe'
+            $package = Get-AppxPackage -Name Claude -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (Test-Path $installed) {
+               Start-Process -FilePath $installed -WindowStyle Minimized
+            } elseif ($package) {
+               Start-Process -FilePath explorer.exe -ArgumentList "shell:AppsFolder\$($package.PackageFamilyName)!Claude"
+            } else {
+               Write-Output "::warning::Claude Desktop is installed nowhere known: the test of the real Claude Desktop is skipped"
+               exit 0
+            }
+            # Its window, even the one of the login, which is enough: no login.
+            $deadline = (Get-Date).AddSeconds(60)
+            do {
+               Start-Sleep -Seconds 2
+               $window = Get-Process -Name claude -ErrorAction SilentlyContinue |
+                  Where-Object { $_.Path -match '\\AnthropicClaude\\|\\WindowsApps\\Claude_' -and $_.MainWindowHandle -ne 0 } |
+                  Select-Object -First 1
+            } until ($window -or (Get-Date) -gt $deadline)
+            if ($window) {
+               Write-Output "Claude Desktop runs: $($window.Path), window '$($window.MainWindowTitle)'"
+            } else {
+               Write-Output "::warning::No window of Claude Desktop after 60 s: the test of the real Claude Desktop may be skipped"
+            }
+            exit 0
       -  name: Test
          timeout-minutes: 30
          env:

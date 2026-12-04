@@ -128,8 +128,16 @@ case "${TESTS:-all}" in
 all | claude) run_tests build/claude-run.args build/claude-test-classes ${@+"$@"} ;;
 esac
 
+# The classes that only run on Windows (the window of Claude Desktop in a view) only count there.
+CLAUDE_REPORT=build/claude-classes
+if [ "$SEP" = : ]; then
+	CLAUDE_REPORT=build/claude-report-classes
+	rm -rf "$CLAUDE_REPORT" && cp -R build/claude-classes "$CLAUDE_REPORT"
+	rm -f "$CLAUDE_REPORT"/org/eclipse/xterm4eclipse/claude/Win32*.class \
+		"$CLAUDE_REPORT"/org/eclipse/xterm4eclipse/claude/DesktopEmbedding*.class
+fi
 java -jar ".cache/org.jacoco.cli-$JACOCO-nodeps.jar" report build/jacoco.exec \
-	--classfiles build/classes --classfiles build/harness-classes --classfiles build/claude-classes \
+	--classfiles build/classes --classfiles build/harness-classes --classfiles "$CLAUDE_REPORT" \
 	--sourcefiles $BUNDLE/src --sourcefiles $HARNESS/src --sourcefiles $CLAUDE/src \
 	--csv build/coverage.csv --xml build/coverage.xml --html build/coverage >/dev/null
 awk -F, -v min="$MIN_COVERAGE" 'NR > 1 { missed += $8; covered += $9; printf "  %-28s %5.1f%%\n", $3, 100 * $9 / ($8 + $9) }
