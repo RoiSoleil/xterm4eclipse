@@ -35,6 +35,8 @@ final class ChatPlugin {
 	static final String PREF_CONTINUE_LAST = "continueLast"; //$NON-NLS-1$
 	/** Whether a chat gives Claude Code the MCP server of Eclipse, when it runs. */
 	static final String PREF_ECLIPSE_MCP = "eclipseMcp"; //$NON-NLS-1$
+	/** The program of Claude Desktop, empty for the one that is installed, see {@link DesktopView#launchCommand}. */
+	static final String PREF_DESKTOP_PROGRAM = "desktopProgram"; //$NON-NLS-1$
 
 	private static final Bundle BUNDLE = FrameworkUtil.getBundle(ChatPlugin.class);
 	private static IPreferenceStore preferences;
@@ -51,6 +53,7 @@ final class ChatPlugin {
 			preferences.setDefault(PREF_ARGUMENTS, ""); //$NON-NLS-1$
 			preferences.setDefault(PREF_CONTINUE_LAST, false);
 			preferences.setDefault(PREF_ECLIPSE_MCP, true);
+			preferences.setDefault(PREF_DESKTOP_PROGRAM, ""); //$NON-NLS-1$
 		}
 		return preferences;
 	}

@@ -10,6 +10,14 @@
             icon="icons/claude.png"
             allowMultiple="true"
             restorable="true"/>
+      <view
+            id="org.eclipse.xterm4eclipse.claude.desktop"
+            name="Claude Desktop (experimental)"
+            category="org.eclipse.xterm4eclipse.category"
+            class="org.eclipse.xterm4eclipse.claude.DesktopView"
+            icon="icons/claude.png"
+            allowMultiple="false"
+            restorable="true"/>
    </extension>
    <extension point="org.eclipse.ui.perspectiveExtensions">
       <perspectiveExtension targetID="*">
