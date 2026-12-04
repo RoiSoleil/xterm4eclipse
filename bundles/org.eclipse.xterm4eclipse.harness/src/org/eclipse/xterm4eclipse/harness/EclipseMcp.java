@@ -34,12 +34,12 @@ public final class EclipseMcp {
 	 * The variable in which every terminal gives the port of the server, so that a configuration
 	 * of an agent can reach it without naming the port.
 	 */
-	static final String PORT_VARIABLE = "ECLIPSE_MCP_PORT"; //$NON-NLS-1$
+	public static final String PORT_VARIABLE = "ECLIPSE_MCP_PORT"; //$NON-NLS-1$
 	/**
 	 * The variable in which every terminal gives the token of the server, so that a configuration
 	 * of an agent can reach it without keeping the token.
 	 */
-	static final String TOKEN_VARIABLE = "ECLIPSE_MCP_TOKEN"; //$NON-NLS-1$
+	public static final String TOKEN_VARIABLE = "ECLIPSE_MCP_TOKEN"; //$NON-NLS-1$
 	/** Where the server tells how to reach it, in the folder of the workspace. */
 	static final String ENDPOINT_FILE = ".metadata/.plugins/com.vogella.eclipse.mcp.server/endpoint.json"; //$NON-NLS-1$
 	/** Only a server of this computer: the address and the token go into a command line. */

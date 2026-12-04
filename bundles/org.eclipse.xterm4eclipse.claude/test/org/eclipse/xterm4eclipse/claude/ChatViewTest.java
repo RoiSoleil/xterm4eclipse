@@ -774,7 +774,7 @@ class ChatViewTest {
 		List<Combo> combos = new ArrayList<>();
 		List<Button> checks = new ArrayList<>();
 		collect(preferences.getControl(), texts, combos, checks);
-		assertEquals(3, texts.size(), "program, model, arguments");
+		assertEquals(4, texts.size(), "program, model, arguments, the variables for Claude Desktop");
 		assertEquals(1, combos.size());
 		assertEquals("Ask before edits", combos.get(0).getText());
 		type(texts.get(1), "$(rm)");
