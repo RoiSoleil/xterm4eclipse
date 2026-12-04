@@ -140,6 +140,10 @@
    <extension point="org.eclipse.ui.startup">
       <startup class="org.eclipse.xterm4eclipse.LocalTerminalMenus"/>
    </extension>
+   <!-- Removes from the model of the workbench the terminals closed by the user, which it keeps. -->
+   <extension point="org.eclipse.ui.startup">
+      <startup class="org.eclipse.xterm4eclipse.ClosedTerminals"/>
+   </extension>
    <extension point="org.eclipse.ui.menus">
       <menuContribution locationURI="popup:org.eclipse.ui.popup.any?after=additions">
          <menu

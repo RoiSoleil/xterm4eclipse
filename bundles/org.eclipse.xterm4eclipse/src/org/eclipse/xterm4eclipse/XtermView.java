@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -23,8 +24,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
@@ -142,7 +145,6 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 	private static String nextCommandLine;
 	/** Directory requested by "Show in Xterm" for the view that is about to be created. */
 	private static File nextDirectory;
-	private static long lastSecondaryId;
 	/** Text that "Run Selected Text in Terminal" sends to the view that is about to be created. */
 	private static String nextInput;
 	/** Name and saved screen of a terminal of an earlier version that comes back as a view. */
@@ -161,6 +163,36 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 	private Display display;
 	private Clipboard clipboard;
 	private volatile PtySession session;
+	/**
+	 * Counts the starts and stops of the shell: a shell whose start ends after another start, or after
+	 * the view is closed, is ended at once.
+	 */
+	private volatile int sessionGeneration;
+	private final Object sessionLock = new Object();
+	/** What the user typed while the shell starts, sent to it once started; {@code null} when no shell is starting. */
+	private List<Input> startingInput;
+
+	private record Input(String data, boolean binary) {
+	}
+
+	/** Creating a pseudo console blocks for up to seconds (ConPTY, an antivirus): never on the UI thread. */
+	private static final ExecutorService SHELL_STARTS = Executors.newCachedThreadPool(runnable -> {
+		Thread thread = new Thread(runnable, "Xterm shell start"); //$NON-NLS-1$
+		thread.setDaemon(true);
+		return thread;
+	});
+	/** The last screen sent by the page, which the workbench saves without waiting for the browser. */
+	private volatile String lastSnapshot;
+	/** The screen last written to the content file, on the thread of {@link #SCREEN_WRITES} only. */
+	private String writtenSnapshot;
+	/** How long the page waits after an output before it sends the screen, 0 for never. */
+	static int snapshotMillis = 5000;
+	/** The workbench saves the state of the views periodically, on the UI thread: the disk waits here. */
+	private static final ExecutorService SCREEN_WRITES = Executors.newSingleThreadExecutor(runnable -> {
+		Thread thread = new Thread(runnable, "Xterm screen saver"); //$NON-NLS-1$
+		thread.setDaemon(true);
+		return thread;
+	});
 
 	/** What the tab icon tells about the shell. */
 	private enum Activity {
@@ -283,6 +315,9 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 	@Override
 	public void init(IViewSite site, IMemento memento) throws PartInitException {
 		super.init(site, memento);
+		if (site.getSecondaryId() != null) {
+			OPEN_IDS.add(site.getSecondaryId());
+		}
 		// Opened by the user: the state that Eclipse may still hold for this view from an earlier
 		// session must not override the shell and directory just chosen.
 		boolean requested = nextCommandLine != null;
@@ -355,19 +390,59 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 		if (browser == null || browser.isDisposed()) {
 			return;
 		}
-		try {
-			if (!XtermPlugin.isEnabled(XtermPlugin.PREF_RESTORE_HISTORY)) {
-				Files.deleteIfExists(contentFile());
-				return;
+		boolean closing = workbench().isClosing();
+		if (!XtermPlugin.isEnabled(XtermPlugin.PREF_RESTORE_HISTORY)) {
+			saveScreen(contentFile(), null, closing);
+			return;
+		}
+		String text = lastSnapshot;
+		if (closing) {
+			// The last save: the screen may have changed since the page sent it.
+			try {
+				Object content = browser.evaluate("return window.xtermSerialize ? xtermSerialize() : ''"); //$NON-NLS-1$
+				if (content instanceof String current && !current.isEmpty()) {
+					text = current;
+				}
+			} catch (SWTException e) {
+				XtermPlugin.log("Could not save the terminal content", e); //$NON-NLS-1$
 			}
-			Object content = browser.evaluate("return window.xtermSerialize ? xtermSerialize() : ''"); //$NON-NLS-1$
-			if (content instanceof String text && !text.isEmpty()) {
-				Path file = contentFile();
-				Files.createDirectories(file.getParent());
-				Files.writeString(file, text, StandardCharsets.UTF_8);
+		}
+		if (text != null) {
+			saveScreen(contentFile(), text, closing);
+		}
+	}
+
+	/**
+	 * Writes the screen to the file, or deletes the file for {@code null}, away from the UI thread.
+	 *
+	 * @param wait
+	 *            until it is done: Eclipse is closing, and the thread does not keep it running
+	 */
+	private void saveScreen(Path file, String text, boolean wait) {
+		Future<?> done = SCREEN_WRITES.submit(() -> {
+			try {
+				if (text == null) {
+					Files.deleteIfExists(file);
+					writtenSnapshot = null;
+				} else if (text == writtenSnapshot && Files.isRegularFile(file)) {
+					// The same string: the page has sent nothing new since.
+				} else {
+					Files.createDirectories(file.getParent());
+					Files.writeString(file, text, StandardCharsets.UTF_8);
+					writtenSnapshot = text;
+				}
+			} catch (IOException | RuntimeException e) {
+				XtermPlugin.log("Could not save the terminal content", e); //$NON-NLS-1$
 			}
-		} catch (IOException | SWTException e) {
-			XtermPlugin.log("Could not save the terminal content", e); //$NON-NLS-1$
+		});
+		if (wait) {
+			try {
+				done.get(10, TimeUnit.SECONDS);
+			} catch (java.util.concurrent.ExecutionException | TimeoutException e) {
+				XtermPlugin.log("Could not save the terminal content", e); //$NON-NLS-1$
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
 		}
 	}
 
@@ -375,7 +450,7 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 	private Path contentFile() {
 		String secondaryId = getViewSite().getSecondaryId();
 		String name = secondaryId == null ? "main" : secondaryId.replaceAll("[^A-Za-z0-9_-]", "_"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
-		return XtermPlugin.stateDirectory().resolve(name + ".screen"); //$NON-NLS-1$
+		return XtermPlugin.stateDirectory().resolve(name + SCREEN_SUFFIX);
 	}
 
 	@Override
@@ -493,7 +568,7 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 				startSession();
 			}
 			// Else it waits for the shell, which a question of the user delays.
-			if (pendingInput != null && session != null) {
+			if (pendingInput != null && shellStarted()) {
 				String text = pendingInput;
 				pendingInput = null;
 				// Not from within the call: it runs a script in the page.
@@ -593,18 +668,40 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 			}
 			return null;
 		});
-		function("javaResolveFiles", args -> { //$NON-NLS-1$
-			Object[] candidates = args.length > 0 && args[0] instanceof Object[] array ? array : new Object[0];
-			Object[] result = new Object[candidates.length];
-			File directory = candidates.length == 0 ? null : currentDirectory();
-			for (int i = 0; i < candidates.length; i++) {
-				String text = candidates[i] instanceof String string ? string : null;
-				File file = resolveFile(text, directory);
-				File folder = file == null ? resolveFolder(text, directory) : null;
-				// A folder ends with a separator, which no file does: the page opens it in the file manager.
-				result[i] = file != null ? file.getPath() : folder != null ? folder.getPath() + File.separator : null;
+		function("javaSnapshot", args -> { //$NON-NLS-1$
+			if (args.length > 0 && args[0] instanceof String text && !text.isEmpty()) {
+				lastSnapshot = text;
 			}
-			return result;
+			return null;
+		});
+		// A path on a network drive may take seconds to resolve: the answer comes later, through a script.
+		function("javaResolveFiles", args -> { //$NON-NLS-1$
+			String id = args.length > 0 && args[0] instanceof String text ? text : null;
+			Object[] candidates = args.length > 1 && args[1] instanceof Object[] array ? array : new Object[0];
+			if (id == null) {
+				return null;
+			}
+			PtySession current = session;
+			File known = knownDirectory();
+			Browser target = browser;
+			FILE_RESOLUTIONS.execute(() -> {
+				String[] result = new String[candidates.length];
+				try {
+					File directory = candidates.length == 0 ? null : shellDirectory(current, known);
+					for (int i = 0; i < candidates.length; i++) {
+						String text = candidates[i] instanceof String string ? string : null;
+						File file = resolveFile(text, directory);
+						File folder = file == null ? resolveFolder(text, directory) : null;
+						// A folder ends with a separator, which no file does: the page opens it in the file manager.
+						result[i] = file != null ? file.getPath() : folder != null ? folder.getPath() + File.separator : null;
+					}
+				} catch (RuntimeException e) {
+					XtermPlugin.log("Could not look for " + Arrays.toString(candidates), e); //$NON-NLS-1$
+				} finally {
+					answerPaths(target, id, result);
+				}
+			});
+			return null;
 		});
 		function("javaResolveElided", args -> { //$NON-NLS-1$
 			String id = args.length > 0 && args[0] instanceof String text ? text : null;
@@ -612,12 +709,14 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 			if (id == null) {
 				return null;
 			}
-			File directory = currentDirectory();
+			PtySession current = session;
+			File known = knownDirectory();
 			Browser target = browser;
 			int generation = ELIDED_GENERATION.incrementAndGet();
 			ELIDED_SEARCHES.execute(() -> {
 				String[] files = new String[paths.length];
 				try {
+					File directory = shellDirectory(current, known);
 					long deadline = System.nanoTime() + ELIDED_REQUEST_TIME;
 					BooleanSupplier cancelled = () -> generation != ELIDED_GENERATION.get() || System.nanoTime() > deadline;
 					for (int i = 0; i < paths.length && !cancelled.getAsBoolean(); i++) {
@@ -627,7 +726,7 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 				} catch (RuntimeException e) {
 					XtermPlugin.log("Could not look for " + Arrays.toString(paths), e); //$NON-NLS-1$
 				} finally {
-					answerElided(target, id, files);
+					answerPaths(target, id, files);
 				}
 			});
 			return null;
@@ -725,12 +824,18 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 	 *         started in
 	 */
 	public File currentDirectory() {
-		PtySession current = session;
+		return shellDirectory(session, knownDirectory());
+	}
+
+	/** @return the directory that the shell announced, else the one it started in */
+	private File knownDirectory() {
+		return reportedDirectory != null ? reportedDirectory : workingDirectory;
+	}
+
+	/** May run away from the UI thread: the system may take a while to tell (lsof on macOS). */
+	private static File shellDirectory(PtySession current, File known) {
 		File directory = current != null ? current.currentDirectory() : null;
-		if (directory == null) {
-			directory = reportedDirectory != null ? reportedDirectory : workingDirectory;
-		}
-		return directory;
+		return directory != null ? directory : known;
 	}
 
 	/**
@@ -800,8 +905,9 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 
 	private static final AtomicInteger ELIDED_GENERATION = new AtomicInteger();
 
-	private void answerElided(Browser target, String id, String[] files) {
-		StringBuilder script = new StringBuilder("window.xtermElidedResolved && xtermElidedResolved(").append(jsonString(id)).append(",["); //$NON-NLS-1$
+	/** Gives the page the paths it asked for, see javaResolveFiles and javaResolveElided. */
+	private void answerPaths(Browser target, String id, String[] files) {
+		StringBuilder script = new StringBuilder("window.xtermPathsResolved && xtermPathsResolved(").append(jsonString(id)).append(",["); //$NON-NLS-1$
 		for (int i = 0; i < files.length; i++) {
 			script.append(i == 0 ? "" : ",").append(files[i] == null ? "null" : jsonString(files[i])); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
 		}
@@ -822,6 +928,20 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 
 	private static final ExecutorService ELIDED_SEARCHES = Executors.newSingleThreadExecutor(runnable -> {
 		Thread thread = new Thread(runnable, "Xterm elided paths"); //$NON-NLS-1$
+		thread.setDaemon(true);
+		return thread;
+	});
+
+	/** Apart from the searches of the elided paths, which take seconds. */
+	private static final ExecutorService FILE_RESOLUTIONS = Executors.newSingleThreadExecutor(runnable -> {
+		Thread thread = new Thread(runnable, "Xterm file paths"); //$NON-NLS-1$
+		thread.setDaemon(true);
+		return thread;
+	});
+
+	/** Finding the editor of a file reads it, the workspace may be on a network drive. */
+	private static final ExecutorService FILE_OPENINGS = Executors.newSingleThreadExecutor(runnable -> {
+		Thread thread = new Thread(runnable, "Xterm file opener"); //$NON-NLS-1$
 		thread.setDaemon(true);
 		return thread;
 	});
@@ -1090,15 +1210,38 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 	 * column (1-based, 0 if unknown).
 	 */
 	void openFile(File file, int line, int column) {
-		try {
-			FileOpener.open(getSite().getPage(), file, line, column);
-		} catch (PartInitException | RuntimeException e) {
-			XtermPlugin.log("Could not open " + file, e); //$NON-NLS-1$
-		} catch (LinkageError e) {
-			// No IDE bundles: nothing to open the file with. It is never handed to the system, which
-			// could run it.
-			XtermPlugin.log("Cannot open " + file + " without the Eclipse IDE", e); //$NON-NLS-1$ //$NON-NLS-2$
-		}
+		IWorkbenchPage page = getSite().getPage();
+		FILE_OPENINGS.execute(() -> {
+			FileOpener.Opening opening;
+			try {
+				opening = FileOpener.locate(file);
+			} catch (PartInitException | RuntimeException e) {
+				XtermPlugin.log("Could not open " + file, e); //$NON-NLS-1$
+				return;
+			} catch (LinkageError e) {
+				// No IDE bundles: nothing to open the file with. It is never handed to the system, which
+				// could run it.
+				XtermPlugin.log("Cannot open " + file + " without the Eclipse IDE", e); //$NON-NLS-1$ //$NON-NLS-2$
+				return;
+			}
+			if (display.isDisposed()) {
+				return;
+			}
+			try {
+				display.asyncExec(() -> {
+					if (browser.isDisposed()) {
+						return;
+					}
+					try {
+						opening.open(page, line, column);
+					} catch (PartInitException | RuntimeException | LinkageError e) {
+						XtermPlugin.log("Could not open " + file, e); //$NON-NLS-1$
+					}
+				});
+			} catch (SWTException e) {
+				// Eclipse is closing.
+			}
+		});
 	}
 
 	/**
@@ -1128,8 +1271,8 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 	 * Enter.
 	 */
 	String shiftEnterSequence() {
-		PtySession current = session;
-		boolean atPrompt = ShellProfiles.isShell(commandLine) && (current == null || !current.isBusy());
+		// As the poller last saw it: asking the system is too slow for the UI thread.
+		boolean atPrompt = ShellProfiles.isShell(commandLine) && (session == null || !lastBusy);
 		return atPrompt ? "\r" : "\u001b\r"; //$NON-NLS-1$ //$NON-NLS-2$
 	}
 
@@ -1352,7 +1495,7 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 		nextHistory = history;
 		try {
 			// The first terminal is the plain view, the next ones are numbered copies of it.
-			String secondaryId = page.findViewReference(ID) == null ? null : nextSecondaryId();
+			String secondaryId = page.findViewReference(ID) == null ? null : nextSecondaryId(page);
 			return page.showView(ID, secondaryId, IWorkbenchPage.VIEW_ACTIVATE) instanceof XtermView view ? view : null;
 		} finally {
 			nextCommandLine = null;
@@ -1392,16 +1535,51 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 				+ Base64.getEncoder().encodeToString(command.getBytes(StandardCharsets.UTF_8)) + "')"); //$NON-NLS-1$
 	}
 
-	/** A new id for each terminal, even when several are opened within the same millisecond. */
-	private static String nextSecondaryId() {
-		return nextId("t"); //$NON-NLS-1$
+	/**
+	 * The smallest id that no terminal has: the workbench keeps a part in its model for each id, and
+	 * restores it, closed, at each start. The id of a closed terminal is free again.
+	 */
+	private static String nextSecondaryId(IWorkbenchPage page) {
+		Set<String> used = new HashSet<>(OPEN_IDS);
+		try {
+			used.addAll(ClosedTerminals.shownIds(page));
+		} catch (LinkageError | RuntimeException e) {
+			// Not in an Eclipse 4 workbench: the open views and their screens tell.
+		}
+		used.addAll(savedScreenIds());
+		return firstFreeId(used);
 	}
 
-	/** A new id, unique in this run of Eclipse and after a restart, for the views and the editors. */
-	static synchronized String nextId(String prefix) {
-		lastSecondaryId = Math.max(lastSecondaryId + 1, System.currentTimeMillis());
-		return prefix + lastSecondaryId;
+	/** @return the first of t1, t2... that is not used */
+	static String firstFreeId(Set<String> used) {
+		for (int number = 1;; number++) {
+			String id = SECONDARY_ID_PREFIX + number;
+			if (!used.contains(id)) {
+				return id;
+			}
+		}
 	}
+
+	static final String SECONDARY_ID_PREFIX = "t"; //$NON-NLS-1$
+	private static final Pattern SECONDARY_ID = Pattern.compile(SECONDARY_ID_PREFIX + "\\d+"); //$NON-NLS-1$
+
+	/** @return the ids of the terminals whose screen is saved: the workbench may restore them */
+	static Set<String> savedScreenIds() {
+		Set<String> ids = new HashSet<>();
+		try (var files = Files.list(XtermPlugin.stateDirectory())) {
+			files.map(file -> file.getFileName().toString()).filter(name -> name.endsWith(SCREEN_SUFFIX))
+					.map(name -> name.substring(0, name.length() - SCREEN_SUFFIX.length()))
+					.filter(id -> SECONDARY_ID.matcher(id).matches()).forEach(ids::add);
+		} catch (IOException | RuntimeException e) {
+			// No state yet.
+		}
+		return ids;
+	}
+
+	private static final String SCREEN_SUFFIX = ".screen"; //$NON-NLS-1$
+
+	/** The secondary ids of the views that exist in this run, which the model may not know yet. */
+	private static final Set<String> OPEN_IDS = new HashSet<>();
 
 	/**
 	 * @return the directory of a selected resource (the folder holding it for a file), or
@@ -1587,8 +1765,7 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 					if (busyChanged) {
 						// Another command begins: what the user said of closing the one before is over. Not
 						// when the command ends, which closing it may be the cause of.
-						PtySession busyNow = session;
-						if (busyNow != null && busyNow.isBusy()) {
+						if (busy && lastBusy) {
 							closeConfirmed = false;
 						}
 						firePropertyChange(IWorkbenchPartConstants.PROP_DIRTY);
@@ -1617,8 +1794,9 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 	 */
 	@Override
 	public boolean isDirty() {
-		PtySession current = session;
-		return !closeConfirmed && current != null && current.isBusy();
+		// As the poller last saw it, which also tells the workbench of each change: the commands Save
+		// and Save All ask it at each update, on the UI thread.
+		return !closeConfirmed && session != null && lastBusy;
 	}
 
 	@Override
@@ -1733,6 +1911,8 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 		static void clearDirty(org.eclipse.ui.IWorkbenchPartSite site) {
 			if (site.getService((Class<?>) MPart.class) instanceof MPart part) {
 				part.setDirty(false);
+				// The image is disposed with the view, the part may serve again for a new terminal.
+				part.getTransientData().remove(IPresentationEngine.OVERRIDE_ICON_IMAGE_KEY);
 			}
 		}
 	}
@@ -1995,6 +2175,7 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 				.append(",\"os\":\"").append(IS_WINDOWS ? "windows" : IS_MAC ? "mac" : "linux").append('"') //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
 				.append(",\"background\":\"").append(hex(background)).append('"') //$NON-NLS-1$
 				.append(",\"warnMultiLinePaste\":").append(XtermPlugin.isEnabled(XtermPlugin.PREF_WARN_MULTI_LINE_PASTE)) //$NON-NLS-1$
+				.append(",\"snapshotMillis\":").append(XtermPlugin.isEnabled(XtermPlugin.PREF_RESTORE_HISTORY) ? snapshotMillis : 0) //$NON-NLS-1$
 				.append(",\"shortcuts\":").append(EclipseShortcuts.toJson( //$NON-NLS-1$
 						EclipseShortcuts.parse(XtermPlugin.preference(XtermPlugin.PREF_ECLIPSE_SHORTCUTS))));
 		// A theme may leave the foreground unstyled: only use it when it is readable.
@@ -2109,9 +2290,7 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 	}
 
 	private void startSession() {
-		if (session != null) {
-			session.dispose();
-		}
+		stopSession();
 		synchronized (pending) {
 			pending.reset();
 			pending.notifyAll();
@@ -2145,14 +2324,14 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 
 	/** Starts the program that an extension has held back, for example to ask the user something. */
 	private void startAfterTheExtension() {
-		if (browser == null || browser.isDisposed() || session != null) {
+		if (browser == null || browser.isDisposed() || shellStarted()) {
 			return;
 		}
 		if (printedBeforeStart) {
 			keepAboveTheNewShell();
 		}
 		startProcess();
-		if (pendingInput != null && session != null) {
+		if (pendingInput != null && shellStarted()) {
 			String text = pendingInput;
 			pendingInput = null;
 			send(text);
@@ -2252,14 +2431,106 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 		}
 		resumeProgram = false;
 		shellsStarted++;
+		String[] command = arguments;
+		File directory = workingDirectory;
+		int startCols = cols;
+		int startRows = rows;
+		int generation;
+		synchronized (sessionLock) {
+			generation = ++sessionGeneration;
+		}
+		startingInput = new ArrayList<>();
+		SHELL_STARTS.execute(() -> start(generation, command, directory, startCols, startRows, variables));
+	}
+
+	/** @return {@code true} once the shell is started or starting */
+	private boolean shellStarted() {
+		return session != null || startingInput != null;
+	}
+
+	/** Away from the UI thread: creating the pseudo console of Windows takes up to seconds. */
+	private void start(int generation, String[] command, File directory, int startCols, int startRows,
+			Map<String, String> variables) {
+		PtySession created = null;
+		Throwable failure = null;
 		try {
-			session = new PtySession(arguments, workingDirectory, cols, rows, this, variables);
+			created = new PtySession(command, directory, startCols, startRows, listener(generation), variables);
 		} catch (IOException | RuntimeException | LinkageError e) {
-			session = null;
+			failure = e;
+		}
+		synchronized (sessionLock) {
+			if (generation != sessionGeneration) {
+				// Started again or closed meanwhile: no shell may stay behind.
+				if (created != null) {
+					created.dispose();
+				}
+				return;
+			}
+			session = created;
+		}
+		PtySession started = created;
+		Throwable error = failure;
+		if (!display.isDisposed()) {
+			try {
+				display.asyncExec(() -> started(generation, started, startCols, startRows, error));
+			} catch (SWTException e) {
+				// Eclipse is closing: dispose() ends the shell.
+			}
+		}
+	}
+
+	/** Back on the UI thread once the shell is started, or could not be. */
+	private void started(int generation, PtySession started, int startCols, int startRows, Throwable failure) {
+		if (generation != sessionGeneration) {
+			return;
+		}
+		List<Input> typed = startingInput;
+		startingInput = null;
+		if (started == null) {
 			ended = true;
-			XtermPlugin.log("Could not start the shell", e); //$NON-NLS-1$
-			append(null, ("\r\n\u001b[31mCould not start the shell: " + e //$NON-NLS-1$
+			XtermPlugin.log("Could not start the shell", failure); //$NON-NLS-1$
+			append(null, ("\r\n\u001b[31mCould not start the shell: " + failure //$NON-NLS-1$
 					+ "\u001b[0m\r\n\u001b[2m[Press Enter to try again.]\u001b[0m\r\n").getBytes(StandardCharsets.UTF_8)); //$NON-NLS-1$
+			return;
+		}
+		if (cols != startCols || rows != startRows) {
+			started.resize(cols, rows);
+		}
+		if (typed != null) {
+			typed.forEach(input -> toShell(input.data(), input.binary()));
+		}
+	}
+
+	/** Passes on the output and the end of this start of the shell only, not of one replaced since. */
+	private PtySession.Listener listener(int generation) {
+		return new PtySession.Listener() {
+			@Override
+			public void output(PtySession source, byte[] data, int length) {
+				if (generation == sessionGeneration) {
+					XtermView.this.output(source, data, length);
+				}
+			}
+
+			@Override
+			public void exited(PtySession source, int exitCode) {
+				if (generation == sessionGeneration) {
+					XtermView.this.exited(source, exitCode);
+				}
+			}
+		};
+	}
+
+	/** Ends the shell, or the start of one. */
+	private void stopSession() {
+		PtySession current;
+		synchronized (sessionLock) {
+			sessionGeneration++;
+			current = session;
+			session = null;
+		}
+		startingInput = null;
+		if (current != null) {
+			current.dispose();
 		}
 	}
 
@@ -2269,12 +2540,24 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 		}
 		// Focus reports are sent by the terminal itself when the user switches to another view: they
 		// are not typing, and must not hide that the program is still working.
-		if (!data.equals(FOCUS_IN) && !data.equals(FOCUS_OUT)) {
+		boolean focusReport = data.equals(FOCUS_IN) || data.equals(FOCUS_OUT);
+		if (!focusReport) {
 			clearDone();
 			synchronized (outputActivity) {
 				lastInputMillis = System.currentTimeMillis();
 			}
 		}
+		if (startingInput != null) {
+			// The shell gets it once started.
+			if (!focusReport) {
+				startingInput.add(new Input(data, binary));
+			}
+			return;
+		}
+		toShell(data, binary);
+	}
+
+	private void toShell(String data, boolean binary) {
 		byte[] bytes = data.getBytes(binary ? StandardCharsets.ISO_8859_1 : StandardCharsets.UTF_8);
 		if (session == null || !session.isAlive()) {
 			if (ended && data.indexOf('\r') >= 0) {
@@ -2366,7 +2649,7 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 			return;
 		}
 		PtySession current = session;
-		if (current != null && current.isAlive() && current.isBusy() && !confirmRestart()) {
+		if (current != null && current.isAlive() && lastBusy && !confirmRestart()) {
 			return;
 		}
 		File directory = currentDirectory();
@@ -2392,10 +2675,7 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 		longRunning = false;
 		showProgress(0);
 		sessionStart = System.currentTimeMillis();
-		if (current != null) {
-			current.dispose();
-		}
-		session = null;
+		stopSession();
 		startNewSession();
 		firePropertyChange(IWorkbenchPartConstants.PROP_DIRTY);
 		setActivity(Activity.IDLE);
@@ -2646,9 +2926,10 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 		JFaceResources.getFontRegistry().removeListener(themeListener);
 		XtermPlugin.preferences().removePropertyChangeListener(themeListener);
 		setKeyFilterEnabled(true);
-		if (session != null) {
-			session.dispose();
-			session = null;
+		stopSession();
+		String secondaryId = getViewSite().getSecondaryId();
+		if (secondaryId != null) {
+			OPEN_IDS.remove(secondaryId);
 		}
 		try {
 			TabIcons.clearDirty(getSite());
@@ -2673,10 +2954,11 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 			}
 		}
 		if (!workbench().isClosing()) {
-			// The view was closed by the user: there is nothing to restore next time.
+			// The view was closed by the user: there is nothing to restore next time. After the
+			// screen being written, if it is.
 			try {
-				Files.deleteIfExists(contentFile());
-			} catch (IOException | RuntimeException e) {
+				saveScreen(contentFile(), null, false);
+			} catch (RuntimeException e) {
 				// A stale file is harmless, it is only read when Eclipse restores the view.
 			}
 		}

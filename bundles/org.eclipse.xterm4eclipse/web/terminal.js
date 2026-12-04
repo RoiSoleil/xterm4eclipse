@@ -59,29 +59,38 @@
 	window.xtermFileLinkCandidates = fileLinkCandidates;
 
 	var ELIDED_SEGMENT = /(^|[\\\/])\u2026[\\\/]/;
-	var elidedRequests = {};
-	var elidedPage = Date.now().toString(36) + Math.random().toString(36).substring(2);
-	var lastElidedRequest = 0;
+	var pathRequests = {};
+	var requestPage = Date.now().toString(36) + Math.random().toString(36).substring(2);
+	var lastPathRequest = 0;
 
-	function resolveElidedLater(paths, done) {
-		var id = elidedPage + '-' + ++lastElidedRequest;
-		elidedRequests[id] = {
+	// The Java side looks for the files away from its UI thread (a network drive may take seconds), and
+	// answers through xtermPathsResolved.
+	function resolvePathsLater(ask, paths, done) {
+		var id = requestPage + '-' + ++lastPathRequest;
+		pathRequests[id] = {
 			done: done,
 			timer: setTimeout(function () {
-				window.xtermElidedResolved(id, []);
+				window.xtermPathsResolved(id, []);
 			}, 10000)
 		};
 		try {
-			javaResolveElided(id, paths);
+			ask(id, paths);
 		} catch (e) {
-			window.xtermElidedResolved(id, []);
+			window.xtermPathsResolved(id, []);
 		}
 	}
+	function resolveFilesLater(paths, done) {
+		resolvePathsLater(javaResolveFiles, paths, done);
+	}
+	function resolveElidedLater(paths, done) {
+		resolvePathsLater(javaResolveElided, paths, done);
+	}
+	window.xtermResolveFilesLater = resolveFilesLater;
 	window.xtermResolveElidedLater = resolveElidedLater;
 
-	window.xtermElidedResolved = function (id, files) {
-		var request = elidedRequests[id];
-		delete elidedRequests[id];
+	window.xtermPathsResolved = function (id, files) {
+		var request = pathRequests[id];
+		delete pathRequests[id];
 		if (request) {
 			clearTimeout(request.timer);
 			request.done(files || []);
@@ -160,15 +169,23 @@
 			provideLinks: function (y, callback) {
 				hoveredLine = y;
 				var line = term.buffer.active.getLine(y - 1);
-				var candidates = line && !bangCommandAt(y) ? fileLinkCandidates(line.translateToString(true)) : [];
+				var text = line ? line.translateToString(true) : '';
+				var candidates = line && !bangCommandAt(y) ? fileLinkCandidates(text) : [];
 				if (!candidates.length) {
 					callback(undefined);
 					return;
 				}
-				var files = javaResolveFiles(candidates.map(function (c) { return c.path; })) || [];
-				callback(fileLinks(y, candidates, files));
+				resolveFilesLater(candidates.map(function (c) { return c.path; }), function (files) {
+					callback(unchanged(y, text) ? fileLinks(y, candidates, files) : undefined);
+				});
 			}
 		});
+
+		// The line still holds the text whose links were asked for.
+		function unchanged(y, text) {
+			var now = term.buffer.active.getLine(y - 1);
+			return hoveredLine === y && now && now.translateToString(true) === text;
+		}
 
 		function fileLinks(y, candidates, files) {
 			var links = [];
@@ -281,18 +298,22 @@
 				var candidates = line && !bangCommandAt(y) ? fileLinkCandidates(line.translateToString(true)).filter(function (c) {
 					return ELIDED_SEGMENT.test(c.path);
 				}) : [];
-				var files = candidates.length ? javaResolveFiles(candidates.map(function (c) { return c.path; })) || [] : [];
-				candidates = candidates.filter(function (c, i) {
-					return !files[i];
-				});
 				if (!candidates.length) {
 					callback(undefined);
 					return;
 				}
 				var text = line.translateToString(true);
-				resolveElidedLater(candidates.map(function (c) { return c.path; }), function (found) {
-					var now = term.buffer.active.getLine(y - 1);
-					callback(hoveredLine === y && now && now.translateToString(true) === text ? fileLinks(y, candidates, found) : undefined);
+				resolveFilesLater(candidates.map(function (c) { return c.path; }), function (files) {
+					var elided = candidates.filter(function (c, i) {
+						return !files[i];
+					});
+					if (!elided.length || !unchanged(y, text)) {
+						callback(undefined);
+						return;
+					}
+					resolveElidedLater(elided.map(function (c) { return c.path; }), function (found) {
+						callback(unchanged(y, text) ? fileLinks(y, elided, found) : undefined);
+					});
 				});
 			}
 		});
@@ -711,12 +732,25 @@
 		}).observe(container);
 
 		window.xtermWrite = function (base64) {
-			term.write(base64Bytes(base64));
+			term.write(base64Bytes(base64), sendSnapshotLater);
 		};
 		// The screen and scrollback as escape sequences, replayed after an Eclipse restart.
 		window.xtermSerialize = function () {
 			return serializer.serialize({ scrollback: 2000, excludeAltBuffer: true, excludeModes: true });
 		};
+		// The Java side keeps the last screen sent, which Eclipse saves without asking the page: that
+		// would hold its UI thread until the browser answers.
+		var snapshotMillis = cfg.snapshotMillis || 0;
+		var snapshotTimer = 0;
+		function sendSnapshotLater() {
+			if (!snapshotMillis || snapshotTimer) {
+				return;
+			}
+			snapshotTimer = setTimeout(function () {
+				snapshotTimer = 0;
+				javaSnapshot(window.xtermSerialize());
+			}, snapshotMillis);
+		}
 		window.xtermSetTheme = function (config) {
 			currentDark = config.dark;
 			term.options.theme = themeOf(config);
@@ -731,6 +765,7 @@
 			term.options.macOptionIsMeta = !!config.macOptionIsMeta;
 			shortcuts = config.shortcuts || [];
 			warnMultiLinePaste = config.warnMultiLinePaste !== false;
+			snapshotMillis = config.snapshotMillis || 0;
 			doFit();
 		};
 		window.xtermTheme = function () { return term.options.theme; };
@@ -746,7 +781,10 @@
 			term.focus();
 		});
 		window.xtermFind = openFind;
-		window.xtermClear = function () { term.clear(); };
+		window.xtermClear = function () {
+			term.clear();
+			sendSnapshotLater();
+		};
 		// "Run Selected Text in Terminal": pasted, so that a multi-line text is one block for the shell.
 		window.xtermRun = function (base64) {
 			var binary = atob(base64);

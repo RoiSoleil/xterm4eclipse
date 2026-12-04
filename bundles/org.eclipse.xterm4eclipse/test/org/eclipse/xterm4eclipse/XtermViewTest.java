@@ -770,13 +770,13 @@ class XtermViewTest {
 		XtermView view = open();
 		run(view, "echo marker-$((6*7))", "marker-42");
 		XMLMemento memento = XMLMemento.createWriteRoot("view");
+		workbench.closing = true;
 		view.saveState(memento);
 		Path saved = XtermPlugin.stateDirectory().resolve("main.screen");
 		assertTrue(Files.isRegularFile(saved));
 
 		// Disabled after a screen was saved: it is neither shown again nor kept on disk.
 		XtermPlugin.preferences().setValue(XtermPlugin.PREF_RESTORE_HISTORY, false);
-		workbench.closing = true;
 		XtermView restored = new XtermView();
 		workbench.open(restored, null, memento);
 		await("shell prompt", () -> screen(restored).contains("$"));
@@ -1231,14 +1231,14 @@ class XtermViewTest {
 		XtermView view = open();
 		run(view, "cd '" + shellPath(FOLDER) + "' && echo marker-$((6*7))", "marker-42");
 		XMLMemento memento = XMLMemento.createWriteRoot("view");
+		// Eclipse shuts down: it saves the screen as it is now, and the screen must survive the
+		// disposal of the view.
+		workbench.closing = true;
 		view.saveState(memento);
 		assertEquals(SHELL, memento.getString("shell"));
 		assertEquals(FOLDER.getPath(), memento.getString("directory"));
 		Path saved = XtermPlugin.stateDirectory().resolve("main.screen");
 		assertTrue(Files.isRegularFile(saved));
-
-		// Eclipse shuts down: the saved screen must survive the disposal of the view.
-		workbench.closing = true;
 		view.dispose();
 		workbench.views.clear();
 		assertTrue(Files.isRegularFile(saved));
@@ -1256,7 +1256,30 @@ class XtermViewTest {
 		// Closed by the user: nothing to restore next time.
 		restored.dispose();
 		workbench.views.clear();
-		assertFalse(Files.exists(saved));
+		await("screen deleted", () -> !Files.exists(saved));
+	}
+
+	/** Eclipse saves the state of the views periodically, on its UI thread: the screen sent by the page is written apart. */
+	@Test
+	void periodicSaveWritesTheLastScreenOfThePage() throws Exception {
+		XtermView.snapshotMillis = 200;
+		try {
+			XtermView view = open();
+			run(view, "echo periodic-$((6*7))", "periodic-42");
+			Path saved = XtermPlugin.stateDirectory().resolve("main.screen");
+			Files.deleteIfExists(saved);
+			await("screen written", () -> {
+				view.saveState(XMLMemento.createWriteRoot("view"));
+				pump(100);
+				try {
+					return Files.isRegularFile(saved) && Files.readString(saved).contains("periodic-42");
+				} catch (java.io.IOException e) {
+					return false;
+				}
+			});
+		} finally {
+			XtermView.snapshotMillis = 5000;
+		}
 	}
 
 	@Test
@@ -1266,9 +1289,9 @@ class XtermViewTest {
 		type(view, "clear; printf 'first-line\\nprompt-line\\nfooter-line\\033[2A'; sleep 30\r");
 		await("drawn", () -> screen(view).startsWith("first-line") && screen(view).contains("\nprompt-line\nfooter-line"));
 		XMLMemento memento = XMLMemento.createWriteRoot("view");
+		workbench.closing = true;
 		view.saveState(memento);
 		type(view, "\u0003");
-		workbench.closing = true;
 		XtermView restored = new XtermView();
 		workbench.open(restored, null, memento);
 		await("restored", () -> text(restored).contains("History restored"));
@@ -1988,8 +2011,13 @@ class XtermViewTest {
 		} finally {
 			System.setProperty("user.home", home);
 		}
-		assertEquals("[null]", String.valueOf(view.browser.evaluate("return JSON.stringify(javaResolveFiles(['nothing.txt']))")));
-		assertEquals("[]", String.valueOf(view.browser.evaluate("return JSON.stringify(javaResolveFiles([]))")));
+		// The page gets the answer later: a path on a network drive may take seconds.
+		view.browser.evaluate("xtermResolveFilesLater(['nothing.txt'], function (files) { window.resolvedOne = JSON.stringify(files); });"
+				+ "xtermResolveFilesLater([], function (files) { window.resolvedNone = JSON.stringify(files); }); return null");
+		await("answers", () -> view.browser.evaluate("return window.resolvedNone || null") != null
+				&& view.browser.evaluate("return window.resolvedOne || null") != null);
+		assertEquals("[null]", String.valueOf(view.browser.evaluate("return window.resolvedOne")));
+		assertEquals("[]", String.valueOf(view.browser.evaluate("return window.resolvedNone")));
 		deleteTree(directory.toPath());
 	}
 
