@@ -40,7 +40,7 @@ rm -rf bin dist && mkdir -p bin/terminal bin/harness bin/claude dist
 
 VERSION=$(version $BUNDLE)
 JAR="dist/org.eclipse.xterm4eclipse_${VERSION}.jar"
-javac --release 21 -nowarn -cp "$CP" -d bin/terminal $(find $BUNDLE/src -name '*.java')
+javac --release 25 -nowarn -cp "$CP" -d bin/terminal $(find $BUNDLE/src -name '*.java')
 sed "s/^Bundle-Version: .*/Bundle-Version: ${VERSION}/" $BUNDLE/META-INF/MANIFEST.MF > bin/terminal.MF
 jar --create --file "$JAR" --manifest bin/terminal.MF -C bin/terminal org -C "$BUNDLE" plugin.xml -C "$BUNDLE" schema \
 	-C "$BUNDLE" web -C "$BUNDLE" icons
@@ -49,7 +49,7 @@ JARS=("$JAR")
 if [ -n "$WITH_HARNESS" ]; then
 	VERSION=$(version $HARNESS)
 	JAR="dist/org.eclipse.xterm4eclipse.harness_${VERSION}.jar"
-	javac --release 21 -nowarn -cp "bin/terminal$SEP$CP" -d bin/harness $(find $HARNESS/src -name '*.java')
+	javac --release 25 -nowarn -cp "bin/terminal$SEP$CP" -d bin/harness $(find $HARNESS/src -name '*.java')
 	sed "s/^Bundle-Version: .*/Bundle-Version: ${VERSION}/" $HARNESS/META-INF/MANIFEST.MF > bin/harness.MF
 	jar --create --file "$JAR" --manifest bin/harness.MF -C bin/harness org -C "$HARNESS" plugin.xml -C "$HARNESS" icons \
 		-C "$HARNESS" META-INF/services
@@ -57,7 +57,7 @@ if [ -n "$WITH_HARNESS" ]; then
 	JARS+=("$JAR")
 	VERSION=$(version $CLAUDE)
 	JAR="dist/org.eclipse.xterm4eclipse.claude_${VERSION}.jar"
-	javac --release 21 -nowarn -cp "$CP" -d bin/claude $(find $CLAUDE/src -name '*.java')
+	javac --release 25 -nowarn -cp "$CP" -d bin/claude $(find $CLAUDE/src -name '*.java')
 	sed "s/^Bundle-Version: .*/Bundle-Version: ${VERSION}/" $CLAUDE/META-INF/MANIFEST.MF > bin/claude.MF
 	jar --create --file "$JAR" --manifest bin/claude.MF -C bin/claude org -C "$CLAUDE" plugin.xml -C "$CLAUDE" icons \
 		-C "$CLAUDE" web

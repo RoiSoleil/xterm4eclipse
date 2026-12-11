@@ -97,12 +97,12 @@ find $CLAUDE/test -name '*.java' >> build/claude-test.args
 # Its folder gives its page (web/), as in the plug-in jar.
 classpath "build/claude-classes${SEP}build/claude-test-classes${SEP}build/harness-classes$SEP$CLAUDE$SEP$CORE_CP" > build/claude-run.args
 
-javac --release 21 -nowarn -encoding UTF-8 -g -d build/classes @build/main.args
-javac --release 21 -nowarn -encoding UTF-8 -d build/test-classes @build/test.args
-javac --release 21 -nowarn -encoding UTF-8 -g -d build/harness-classes @build/harness-main.args
-javac --release 21 -nowarn -encoding UTF-8 -d build/harness-test-classes @build/harness-test.args
-javac --release 21 -nowarn -encoding UTF-8 -g -d build/claude-classes @build/claude-main.args
-javac --release 21 -nowarn -encoding UTF-8 -d build/claude-test-classes @build/claude-test.args
+javac --release 25 -nowarn -encoding UTF-8 -g -d build/classes @build/main.args
+javac --release 25 -nowarn -encoding UTF-8 -d build/test-classes @build/test.args
+javac --release 25 -nowarn -encoding UTF-8 -g -d build/harness-classes @build/harness-main.args
+javac --release 25 -nowarn -encoding UTF-8 -d build/harness-test-classes @build/harness-test.args
+javac --release 25 -nowarn -encoding UTF-8 -g -d build/claude-classes @build/claude-main.args
+javac --release 25 -nowarn -encoding UTF-8 -d build/claude-test-classes @build/claude-test.args
 
 STATUS=0
 # ${@+"$@"}: no arguments is not an error for the bash 3 of macOS.

@@ -47,7 +47,7 @@ jobs:
          uses: actions/setup-java@v5
          with:
             distribution: temurin
-            java-version: 21
+            java-version: 25
       -  name: Cache Eclipse
          id: eclipse
          uses: actions/cache@v4.2.4
@@ -147,7 +147,7 @@ jobs:
          uses: actions/setup-java@v5
          with:
             distribution: temurin
-            java-version: 21
+            java-version: 25
       -  name: Setup Maven
          uses: stCarolas/setup-maven@v5
          with:

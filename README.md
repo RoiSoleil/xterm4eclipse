@@ -211,7 +211,7 @@ the menus, icons, and a say in how its program starts in a terminal and comes ba
 
 # Build
 
-Requires JDK 21 and Maven 3.9 (the Apache distribution: the Maven packaged by some Linux
+Requires JDK 25 and Maven 3.9 (the Apache distribution: the Maven packaged by some Linux
 distributions does not work with Tycho).
 
 ```bash
