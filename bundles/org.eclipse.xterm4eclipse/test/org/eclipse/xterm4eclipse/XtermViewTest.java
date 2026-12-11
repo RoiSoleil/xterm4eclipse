@@ -1053,6 +1053,38 @@ class XtermViewTest {
 	}
 
 	@Test
+	void programsSetTheClipboardButCannotReadIt() throws Exception {
+		Clipboard clipboard = new Clipboard(TestWorkbench.DISPLAY);
+		Object previous = clipboard.getContents(TextTransfer.getInstance());
+		try {
+			clipboard.setContents(new Object[] {"untouched"}, new Transfer[] {TextTransfer.getInstance()});
+			XtermView view = open();
+			// OSC 52 with "héllo" in UTF-8 and base64, as Claude Code copies when it tracks the mouse.
+			run(view, "printf '\\033]52;c;aMOpbGxv\\007'; echo set-$((1+1))", "set-2");
+			await("set by the program", () -> "héllo".equals(clipboard.getContents(TextTransfer.getInstance())));
+
+			// Reading is refused; an empty text or one that is not base64 is ignored.
+			run(view, "printf '\\033]52;c;?\\007\\033]52;c;\\007\\033]52;c;not*base64\\007'; echo kept-$((1+2))", "kept-3");
+			pump(500);
+			assertEquals("héllo", clipboard.getContents(TextTransfer.getInstance()));
+
+			// Turned off by the user.
+			XtermPlugin.preferences().setValue(XtermPlugin.PREF_ALLOW_CLIPBOARD_WRITE, false);
+			pump(500);
+			run(view, "printf '\\033]52;c;b2Zm\\007'; echo off-$((1+3))", "off-4");
+			pump(500);
+			assertEquals("héllo", clipboard.getContents(TextTransfer.getInstance()));
+		} finally {
+			if (previous != null) {
+				clipboard.setContents(new Object[] {previous}, new Transfer[] {TextTransfer.getInstance()});
+			} else {
+				clipboard.clearContents();
+			}
+			clipboard.dispose();
+		}
+	}
+
+	@Test
 	void pasteOfSeveralLinesIsConfirmedWhenTheShellWouldRunThem() throws Exception {
 		Clipboard clipboard = new Clipboard(TestWorkbench.DISPLAY);
 		Object previous = clipboard.getContents(TextTransfer.getInstance());

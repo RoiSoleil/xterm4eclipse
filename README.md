@@ -80,6 +80,9 @@ without the second one: leave it unchecked if you do not want it.
   expression options.
 - On Linux the selection is the PRIMARY selection and the middle button pastes it (unless the program
   tracks the mouse). *Copy on select* in the preferences; *Select All* in the view menu.
+- A program can copy to the clipboard of the system (OSC 52), as Claude Code does when it tracks the
+  mouse and selects text itself; it can never read the clipboard. Any output can do it, a printed
+  file too: *Allow programs to set the clipboard* in the preferences turns it off.
 - A paste of several lines is confirmed first (paste, paste as one line, cancel) when the shell
   would run each line at once, without bracketed paste (cmd.exe, sh...), as in VS Code.
 - Files dropped on the terminal are typed as paths quoted for its shell (bash, PowerShell, cmd);

@@ -704,6 +704,24 @@
 			javaAttention();
 			return true;
 		});
+		// A program writing to the clipboard (OSC 52;Pc;Pd, Pd in base64), as Claude Code does when
+		// it tracks the mouse and so selects and copies by itself. Reading the clipboard ("?") is
+		// refused on purpose: a program must not see what the user copied elsewhere.
+		var allowClipboardWrite = cfg.allowClipboardWrite !== false;
+		term.parser.registerOscHandler(52, function (data) {
+			var separator = data.indexOf(';');
+			var payload = separator < 0 ? '' : data.substring(separator + 1);
+			// At most about 1 MB of text: more would hold the UI thread of Eclipse.
+			if (!allowClipboardWrite || payload === '' || payload === '?' || payload.length > 1400000) {
+				return true;
+			}
+			try {
+				javaCopy(new TextDecoder('utf-8').decode(base64Bytes(payload)));
+			} catch (e) {
+				// Not base64: ignored, the terminal goes on.
+			}
+			return true;
+		});
 		term.onTitleChange(function (title) { javaTitle(title); });
 
 		// Ctrl+mouse wheel (Cmd on macOS) zooms the font of this terminal, as in IntelliJ.
@@ -793,6 +811,7 @@
 			term.options.macOptionIsMeta = !!config.macOptionIsMeta;
 			shortcuts = config.shortcuts || [];
 			warnMultiLinePaste = config.warnMultiLinePaste !== false;
+			allowClipboardWrite = config.allowClipboardWrite !== false;
 			snapshotMillis = config.snapshotMillis || 0;
 			doFit();
 		};

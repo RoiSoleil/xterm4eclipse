@@ -63,6 +63,7 @@ import org.eclipse.jface.viewers.ISelection;
 import org.eclipse.jface.viewers.IStructuredSelection;
 import org.eclipse.jface.window.Window;
 import org.eclipse.swt.SWT;
+import org.eclipse.swt.SWTError;
 import org.eclipse.swt.SWTException;
 import org.eclipse.swt.browser.Browser;
 import org.eclipse.swt.browser.BrowserFunction;
@@ -620,7 +621,11 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 		function("javaCopy", args -> { //$NON-NLS-1$
 			String text = (String) args[0];
 			if (text != null && !text.isEmpty()) {
-				clipboard.setContents(new Object[] {text}, new Transfer[] {TextTransfer.getInstance()});
+				try {
+					clipboard.setContents(new Object[] {text}, new Transfer[] {TextTransfer.getInstance()});
+				} catch (SWTError e) {
+					// The clipboard is held by another application: nothing is copied.
+				}
 			}
 			return null;
 		});
@@ -2189,6 +2194,7 @@ public class XtermView extends ViewPart implements PtySession.Listener, ISaveabl
 				.append(",\"os\":\"").append(IS_WINDOWS ? "windows" : IS_MAC ? "mac" : "linux").append('"') //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
 				.append(",\"background\":\"").append(hex(background)).append('"') //$NON-NLS-1$
 				.append(",\"warnMultiLinePaste\":").append(XtermPlugin.isEnabled(XtermPlugin.PREF_WARN_MULTI_LINE_PASTE)) //$NON-NLS-1$
+				.append(",\"allowClipboardWrite\":").append(XtermPlugin.isEnabled(XtermPlugin.PREF_ALLOW_CLIPBOARD_WRITE)) //$NON-NLS-1$
 				.append(",\"snapshotMillis\":").append(XtermPlugin.isEnabled(XtermPlugin.PREF_RESTORE_HISTORY) ? snapshotMillis : 0) //$NON-NLS-1$
 				.append(",\"shortcuts\":").append(EclipseShortcuts.toJson( //$NON-NLS-1$
 						EclipseShortcuts.parse(XtermPlugin.preference(XtermPlugin.PREF_ECLIPSE_SHORTCUTS))));

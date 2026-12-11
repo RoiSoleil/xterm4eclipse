@@ -39,6 +39,8 @@ final class XtermPlugin {
 	static final String PREF_WARN_MULTI_LINE_PASTE = "warnMultiLinePaste"; //$NON-NLS-1$
 	/** Whether the selection goes to the clipboard as soon as it is made. */
 	static final String PREF_COPY_ON_SELECT = "copyOnSelect"; //$NON-NLS-1$
+	/** Whether a program may write to the clipboard (OSC 52); it can never read it. */
+	static final String PREF_ALLOW_CLIPBOARD_WRITE = "allowClipboardWrite"; //$NON-NLS-1$
 	/** Font of the terminal, empty for the text font of Eclipse. */
 	static final String PREF_FONT_FAMILY = "fontFamily"; //$NON-NLS-1$
 	/** Font size in points, 0 for the one of the text font of Eclipse. */
@@ -88,6 +90,7 @@ final class XtermPlugin {
 			preferences.setDefault(PREF_ECLIPSE_SHORTCUTS, EclipseShortcuts.DEFAULTS);
 			preferences.setDefault(PREF_WARN_MULTI_LINE_PASTE, true);
 			preferences.setDefault(PREF_COPY_ON_SELECT, false);
+			preferences.setDefault(PREF_ALLOW_CLIPBOARD_WRITE, true);
 			preferences.setDefault(PREF_FONT_FAMILY, ""); //$NON-NLS-1$
 			preferences.setDefault(PREF_FONT_SIZE, 0);
 			preferences.setDefault(PREF_SCROLLBACK, 10000);
